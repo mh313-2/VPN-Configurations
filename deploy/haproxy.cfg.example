@@ -1,0 +1,38 @@
+# HAProxy TCP SNI router — example
+# Replace CF_WS_HOST with your actual Cloudflare-proxied hostname.
+# HAProxy owns public TCP/443; Xray inbounds must bind to loopback only.
+
+global
+    log /dev/log local0
+    log /dev/log local1 notice
+    daemon
+    maxconn 20000
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    timeout connect 5s
+    timeout client  1h
+    timeout server  1h
+
+frontend xray_tls_ingress
+    bind :443
+    mode tcp
+
+    # Inspect the TLS ClientHello to read SNI without terminating TLS.
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req.ssl_hello_type 1 }
+
+    acl is_cloudflare_ws req.ssl_sni -i CF_WS_HOST
+
+    use_backend xray_cloudflare_ws if is_cloudflare_ws
+    default_backend xray_reality_direct
+
+backend xray_cloudflare_ws
+    mode tcp
+    server xray_ws 127.0.0.1:10443 check
+
+backend xray_reality_direct
+    mode tcp
+    server xray_reality 127.0.0.1:10444 check
