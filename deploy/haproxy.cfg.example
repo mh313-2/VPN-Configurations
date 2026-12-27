@@ -16,7 +16,7 @@ defaults
     timeout server  1h
 
 frontend xray_tls_ingress
-    bind :443
+    bind 0.0.0.0:443
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
 

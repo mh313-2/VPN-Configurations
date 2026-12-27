@@ -1,0 +1,43 @@
+# Replace the SNI names and both local IPv4 addresses. Install the Cloudflare ranges first.
+# Only HAProxy listens on public TCP 443. TLS terminates downstream.
+global
+    log /dev/log local0
+    log /dev/log local1 notice
+    daemon
+    user haproxy
+    group haproxy
+
+defaults
+    log global
+    mode tcp
+    option tcplog
+    timeout connect 5s
+    timeout client  1h
+    timeout server  1h
+
+frontend xray_tls_ingress
+    bind DIRECT_IPV4:443
+    bind ORIGIN_IPV4:443
+    acl direct_ip dst DIRECT_IPV4
+    acl origin_ip dst ORIGIN_IPV4
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req.ssl_hello_type 1 }
+
+    acl from_cf src -f /etc/haproxy/cloudflare.lst
+    acl xhttp_name req.ssl_sni -i CF_XHTTP_HOST
+    acl ws_name req.ssl_sni -i CF_WS_HOST
+    acl reality_name req.ssl_sni -i REALITY_SERVER_NAME
+
+    # No default backend. Unknown names and direct CDN requests are closed.
+    use_backend xray_cloudflare_xhttp if xhttp_name from_cf origin_ip
+    use_backend xray_cloudflare_ws if ws_name from_cf origin_ip
+    use_backend xray_reality_direct if direct_ip reality_name !xhttp_name !ws_name
+
+backend xray_cloudflare_xhttp
+    server xray_xhttp 127.0.0.1:10445 check
+
+backend xray_cloudflare_ws
+    server xray_ws 127.0.0.1:10443 check
+
+backend xray_reality_direct
+    server xray_reality 127.0.0.1:10444 check
