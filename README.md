@@ -1,6 +1,14 @@
 # One VPS, three Xray inbounds, five Android profiles
 
-**Start with [the deployment guide](DEPLOY.md).** Get REALITY working first. Then add XHTTP and WebSocket on 443. Finally duplicate those two profiles to try 8443.
+**[Start lesson 1 →](DEPLOY.md)** You'll connect your phone to the VPS before touching your domain. Already have Direct working? [Jump to Cloudflare](DEPLOY.md#5-set-up-cloudflare).
+
+## Why does the phone say 443 when the panel says 10444?
+
+Follow one connection. Your phone reaches the VPS on **443**. HAProxy reads the hostname and forwards this direct connection to **10444** inside the VPS. Xray checks your account and carries the traffic. That's why you enter different ports on the phone and in 3x-ui.
+
+For the Cloudflare profiles there's one more stop. Cloudflare accepts **443 or 8443** and connects to the VPS on **443** in both cases. Two of the five phone profiles reuse accounts you've already created.
+
+## Keep this table handy
 
 | Phone profile | Phone connects to | VPS receives | Xray listens on |
 |---|---|---|---|

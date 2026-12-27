@@ -1,10 +1,24 @@
-# Deploy your first five profiles
+# Your first connection, step by step
 
-Use a fresh Ubuntu 24.04 or Debian 13 VPS with sudo, an existing domain and an Android phone with a recent [v2rayNG](https://github.com/2dust/v2rayNG/releases) supporting XHTTP. Commands run on the VPS unless marked **PC**. Keep your SSH connection open.
+**Today's first goal is one working phone profile.** You can stop after lesson 4 and come back later. You won't change your domain until lesson 5.
 
-## 1. Pick your addresses
+| Lesson | You'll know it worked when… |
+|---|---|
+| [1 · Prepare](#1-prepare) | You know which IP belongs in each box |
+| [2 · Open 3x-ui](#2-open-3x-ui) | You can log in from your PC |
+| [3 · Create an inbound](#3-create-an-inbound) | Xray listens on 10444 |
+| [4 · Connect your phone](#4-connect-your-phone) | The Direct traffic counter moves |
+| [5 · Set up Cloudflare](#5-set-up-cloudflare) | Both names have working certificate coverage |
+| [6 · Add two profiles](#6-add-two-profiles) | XHTTP and WebSocket each carry traffic on 443 |
+| [7 · Try 8443](#7-try-8443) | You can compare two ports for each transport |
 
-Replace these examples everywhere. Write the values down once.
+[Something went wrong?](#troubleshooting)
+
+## 1. Prepare
+
+Use a fresh Ubuntu 24.04 or Debian 13 VPS with sudo, an existing domain and an Android phone with a recent [v2rayNG](https://github.com/2dust/v2rayNG/releases) supporting XHTTP. You'll also need a PC with a terminal or Windows PowerShell. This walkthrough assumes a native installation and a VPS you administer.
+
+**How to read the examples.** Suppose your domain is `mydomain.net`. Anywhere you see `x.example.com`, type `x.mydomain.net`. The numbers below are examples too. Copy your actual public IP from your hosting dashboard.
 
 | Name | One IPv4 | Two IPv4s |
 |---|---|---|
@@ -13,42 +27,110 @@ Replace these examples everywhere. Write the values down once.
 | XHTTP hostname | x.example.com | x.example.com |
 | WebSocket hostname | ws.example.com | ws.example.com |
 
-Run `ip -4 -br addr`. For two IPs, have your host configure the second address first. The template needs two distinct **local** addresses. With provider NAT, use the corresponding local addresses in HAProxy and public addresses on the phone and in DNS. If both map to one local address, use the single-IP template.
+Start with one IP if that's what you have. A second IP lets you restrict the Cloudflare side separately. The **origin** is simply the server Cloudflare connects to.
 
-In your provider firewall, keep SSH accessible to you and allow inbound TCP 443. With two IPs, allow 443 on the origin IP only from [Cloudflare ranges](https://www.cloudflare.com/ips/). Apply the same policy in any active VPS firewall. Keep other inbound ports closed, including the panel, subscriptions, 8443 and 10443–10445. Check `sudo ss -lntp` first. If another service owns 443, resolve that conflict before continuing.
+### PC · Open your first terminal
 
-## 2. Install 3x-ui and open the panel privately
+Replace `user` with your SSH login and the IP with your direct IP. Add `-p PORT` before the username if your SSH port is custom.
+
+```bash
+ssh user@203.0.113.10
+```
+
+After login, this terminal controls the VPS. Keep it open. Whenever this guide says **VPS**, type there.
+
+### VPS · Check the addresses and ports
+
+```bash
+ip -4 -br addr
+sudo ss -lntp
+```
+
+The first command shows addresses Linux can use. The second shows services waiting for connections. If a service already owns TCP 443, identify it before proceeding. Replacing an existing web server configuration could take your site offline.
+
+<details>
+<summary>Two IPs, or the public IP is missing from the list?</summary>
+
+For two IPs, have your host configure the second address first. The template needs two distinct **local** addresses. With provider NAT, use the corresponding local addresses in HAProxy and public addresses on the phone and in DNS. If both map to one local address, use the single-IP template.
+
+</details>
+
+### Hosting dashboard · Firewall
+
+- Keep SSH accessible to you. Allow incoming TCP **443** on the direct IP.
+- **One IP:** leave 443 open to direct users. HAProxy will check the Cloudflare requests separately.
+- **Two IPs:** on the origin IP allow 443 only from [Cloudflare's IP ranges](https://www.cloudflare.com/ips/).
+- Apply the same policy to any active VPS firewall. Keep the dashboard, subscriptions, 8443 and 10443–10445 closed to the internet.
+
+**Checkpoint:** You can log in by SSH, have a free 443 and know which IP to put on your phone.
+
+## 2. Open 3x-ui
 
 **3x-ui** is the dashboard. **Xray** handles connections. An **inbound** is a listening service. A **client** inside it is an account with a secret ID called a UUID.
+
+### VPS · Install the tools
 
 ```bash
 sudo apt update
 sudo apt install -y curl ca-certificates haproxy git python3 nano less openssl
 git clone https://github.com/mh313-2/VPN-Configurations.git
 cd VPN-Configurations
-curl -fsSL https://raw.githubusercontent.com/MHSanaei/3x-ui/master/install.sh -o /tmp/3x-install.sh
-less /tmp/3x-install.sh
-sudo bash /tmp/3x-install.sh
 ```
 
-Press **q** to leave the installer preview. Use the [official stable installer](https://github.com/MHSanaei/3x-ui/blob/main/docs/content/docs/en/guide/installation.mdx) once. Already installed? Skip the last three commands and back up your panel database first.
+If you reconnect later, return to this folder with `cd ~/VPN-Configurations`. If you already have 3x-ui, back up its database and skip the installer.
 
-1. Choose SQLite and a panel port such as `2053` if asked. Choose **Skip SSL** for the SSH tunnel and **yes** to binding the panel to `127.0.0.1`. This address means “only on this machine”. Leave IP limits off for this setup because HAProxy forwards locally.
-2. Save the generated username, password, actual port and random URL path privately. Use `sudo x-ui settings` to check the URL. Confirm the panel listens on loopback with `sudo ss -lntp`.
-3. **PC**, second terminal or PowerShell. Replace the username, IP and remote port 2053 as needed. Leave this window open.
+### VPS · Install 3x-ui once
+
+Preview the [official installer](https://github.com/MHSanaei/3x-ui/blob/main/docs/content/docs/en/guide/installation.mdx). Press **q** to close the preview.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MHSanaei/3x-ui/master/install.sh -o "$HOME/3x-install.sh"
+less "$HOME/3x-install.sh"
+```
+
+Then run it.
+
+```bash
+sudo bash "$HOME/3x-install.sh"
+```
+
+| When asked | Choose | Why |
+|---|---|---|
+| Database | SQLite | No separate database service |
+| Panel port | 2053 if available, or keep the generated one | This is only for administration |
+| Panel SSL | Skip SSL **only with the private SSH setup below** | SSH will encrypt the connection |
+| Bind to 127.0.0.1 | Yes | Only the VPS itself can reach the dashboard directly |
+| IP limits | Off | Xray sees HAProxy's local connections |
+
+Save the username, password, **actual panel port** and **random URL path** privately. Run `sudo x-ui settings` to check the URL. Use `sudo ss -lntp` to confirm the panel listens on `127.0.0.1`. If it shows `0.0.0.0`, keep the port firewalled and set the panel listen IP to loopback.
+
+### PC · Open a second terminal
+
+This command creates a private connection to the dashboard. Replace the SSH login and IP as before. Change **2053** to the actual panel port. Keep **12053** as the port you open on your PC.
 
 ```bash
 ssh -N -L 127.0.0.1:12053:127.0.0.1:2053 user@203.0.113.10
 ```
 
-4. **PC browser**. If the printed path was `/abc123/`, open `http://127.0.0.1:12053/abc123/`. Use your actual path. SSH encrypts this connection. Log in and enable two-factor authentication in the panel security settings. Reopen the tunnel whenever you need the dashboard.
+A quiet terminal after login is normal. Leave it open. Closing this window disconnects the dashboard while Xray keeps running.
 
-## 3. Create the direct inbound
+### PC browser · Log in
 
-In **Inbounds → Add**, choose **VLESS**. Set **Listen IP** to `127.0.0.1` for all three inbounds. Leave optional features at defaults. Use one enabled client with a fresh UUID per inbound. The client email field can be a unique label.
+If your printed path was `/abc123/`, open `http://127.0.0.1:12053/abc123/`. Replace just the path. Log in and enable two-factor authentication in the security settings.
+
+**Checkpoint:** You can see **Inbounds** in the dashboard. For future visits, reopen the second terminal and repeat the tunnel command.
+
+## 3. Create an inbound
+
+### 3x-ui · Inbounds → Add
+
+**Transport** is how the data travels. **Security** controls the handshake. **Flow** is a client setting, so expand the client row if you cannot see it.
+
+Choose **VLESS**. Use one enabled client with a fresh UUID. The client email field can be a unique label. Leave unrelated options at their defaults.
 
 | Field | Profile 1 |
 |---|---|
+| Listen IP | `127.0.0.1` |
 | Remark / port | Direct / `10444` |
 | Transport / security | TCP (RAW) / REALITY |
 | Target or Dest | `www.microsoft.com:443` as a starting example |
@@ -57,68 +139,165 @@ In **Inbounds → Add**, choose **VLESS**. Set **Listen IP** to `127.0.0.1` for 
 | Client label / Flow | phone-direct / `xtls-rprx-vision` |
 | Fingerprint | chrome |
 
-The **address** gets your phone to the VPS. **SNI** is the hostname in the TLS handshake that HAProxy reads. For REALITY, choose a reachable TLS 1.3 and HTTP/2 target whose certificate covers the name. Check from the VPS with `openssl s_client -connect www.microsoft.com:443 -servername www.microsoft.com -tls1_3 -alpn h2 </dev/null`. Look for `ALPN protocol: h2` and successful verification. If you change it, update the target, SNI, HAProxy and phone together.
+**Why two different names?** Your phone connects to your VPS IP. In the opening TLS message it also sends a name called **SNI**. HAProxy reads that name and picks the correct inbound. The REALITY target in the table is an external TLS site. You do not create a DNS record for it.
 
-Save with **Create**. Verify `sudo ss -lntp | grep 10444` shows Xray on loopback. The private key stays on the server.
+<details>
+<summary>How to check the example target from the VPS</summary>
 
-## 4. Put HAProxy on public port 443
+Choose a reachable TLS 1.3 and HTTP/2 target whose certificate covers the name. Check from the VPS with `openssl s_client -connect www.microsoft.com:443 -servername www.microsoft.com -tls1_3 -alpn h2 </dev/null`. Look for `ALPN protocol: h2` and successful verification. If you change it, update the target, SNI, HAProxy and phone together.
 
-HAProxy reads SNI and sends each connection to the matching local port. It checks Cloudflare source IPs for both CDN names. These checks do not authenticate a specific Cloudflare account.
+</details>
 
-From the cloned directory, run the following. Pick **one** template.
+Click **Create**. Keep the private key on the VPS.
+
+### VPS · Check your work
 
 ```bash
-sudo bash deploy/cloudflare-ips.sh
-cp deploy/haproxy.cfg.example /tmp/vps-haproxy.cfg
-# For TWO addresses only, replace the working copy with this one:
-# cp deploy/haproxy-two-ips.cfg.example /tmp/vps-haproxy.cfg
-nano /tmp/vps-haproxy.cfg
+sudo ss -lntp | grep 10444
 ```
 
-Replace every occurrence of `CF_XHTTP_HOST`, `CF_WS_HOST` and `REALITY_SERVER_NAME` with your three hostnames, without ports. For two addresses also replace every `DIRECT_IPV4` and `ORIGIN_IPV4` with the local IPs from step 1. Save with **Ctrl+O**, Enter, **Ctrl+X**.
+**Checkpoint:** Look for `127.0.0.1:10444`. If nothing appears, check the inbound is enabled and Xray is running. Your phone cannot reach this private port directly. Next we'll connect public 443 to it.
+
+## 4. Connect your phone
+
+### VPS · Give HAProxy the three names
+
+HAProxy reads SNI and sends each connection to the matching local port. It checks Cloudflare source IPs for both CDN names. These checks do not authenticate a specific Cloudflare account. Download the [published ranges](https://www.cloudflare.com/ips/) using the included script. This step reads a public list and makes no changes to your domain.
+
+```bash
+cd ~/VPN-Configurations
+sudo bash deploy/cloudflare-ips.sh
+```
+
+Choose **one** command. Both create a working copy you can edit safely.
+
+**One IP**
+
+```bash
+cp deploy/haproxy.cfg.example ~/vps-haproxy.cfg
+```
+
+**Two IPs**
+
+```bash
+cp deploy/haproxy-two-ips.cfg.example ~/vps-haproxy.cfg
+```
+
+Now open your copy with `nano ~/vps-haproxy.cfg`. Replace every occurrence of each label. Keep the port suffix where it already appears.
+
+| Find | Replace with | Example |
+|---|---|---|
+| `REALITY_SERVER_NAME` | Lesson 3 SNI | www.microsoft.com |
+| `CF_XHTTP_HOST` | Planned XHTTP name | x.example.com |
+| `CF_WS_HOST` | Planned WebSocket name | ws.example.com |
+| `DIRECT_IPV4` (two IPs only) | Local address for direct traffic | 203.0.113.10 |
+| `ORIGIN_IPV4` (two IPs only) | Local address for Cloudflare | 203.0.113.11 |
+
+In nano use **Ctrl+W** to find text, **Ctrl+O** then **Enter** to save, and **Ctrl+X** to exit. Check for missed labels.
+
+```bash
+grep -En 'REALITY_SERVER_NAME|CF_XHTTP_HOST|CF_WS_HOST|DIRECT_IPV4|ORIGIN_IPV4' ~/vps-haproxy.cfg
+```
+
+**No output is good.** If you see a line, reopen the file and finish replacing the labels.
+
+### VPS · Start routing
 
 On a fresh server, validate and install. If HAProxy already serves other apps, merge the frontend and backends into your existing configuration instead of replacing it.
 
 ```bash
-sudo haproxy -c -f /tmp/vps-haproxy.cfg &&
+sudo haproxy -c -f ~/vps-haproxy.cfg &&
 sudo cp -n /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.before-vless &&
-sudo install -m 0644 /tmp/vps-haproxy.cfg /etc/haproxy/haproxy.cfg &&
+sudo install -m 0644 ~/vps-haproxy.cfg /etc/haproxy/haproxy.cfg &&
 sudo systemctl enable --now haproxy &&
 sudo systemctl reload haproxy
 sudo ss -lntp | grep ':443 '
 ```
 
-Expect HAProxy on 443. The two unused CDN backends can show DOWN until step 6. Refresh the IP list with the same script when Cloudflare changes its ranges, then validate and reload HAProxy.
+Expect HAProxy on 443. The two unused CDN backends can show DOWN until lesson 6. Refresh the IP list with the same script when Cloudflare changes its ranges, then validate and reload HAProxy.
 
-**Test profile 1 now.** Expand Direct in 3x-ui and open the client's QR code. In v2rayNG tap **+ → Scan QR code**. Edit the imported profile with the pencil. Change **Address** to your direct public IP and **Port** to **443**. Check the SNI, public key, short ID and Vision flow against step 3. Save, select the profile, connect and accept Android's VPN prompt. Open a website and check the client's traffic counter increases. Stop here if this fails.
+### Android · Make profile 1
 
-## 5. Connect your existing domain to Cloudflare
+1. **3x-ui:** expand the Direct inbound, find `phone-direct` and open its QR code. Keep it private. Anyone with the code has your account credentials.
+2. **v2rayNG:** tap **+ → Scan QR code**, then the pencil beside the new profile. The panel knows its private listener. You know the public address.
+3. Set **Address** to your direct public IP and **Port** to **443**. Name it `1 Direct 443`.
+4. Keep the imported UUID, REALITY public key, short ID, SNI and Vision flow. Check them against lesson 3. Save, select the profile and tap Connect. Accept Android's VPN prompt.
+5. Load a website and refresh the Direct client traffic counter in 3x-ui.
+
+**Checkpoint:** If the page loads and the counter increases, you have a working connection. Save this profile unchanged while you try the others. [Troubleshoot here](#troubleshooting) if it fails.
+
+## 5. Set up Cloudflare
 
 Continue only if your use is permitted under the [Cloudflare agreement §2.2.1(j)](https://www.cloudflare.com/terms/). Cloudflare terminates the phone's TLS connection and creates another encrypted connection to your VPS. It can see the HTTP traffic between those connections.
 
-1. **Cloudflare dashboard → Add or onboard a domain**. Enter the root domain, such as `example.com`. Already active? Go to step 2 below. Otherwise compare imported records with your current DNS, including mail (MX and TXT), before changing anything. Follow [Cloudflare's onboarding guide](https://developers.cloudflare.com/fundamentals/manage-domains/add-site/), including DNSSEC handling. At your registrar replace the nameservers with the assigned pair. Wait for **Active**, then restore DNSSEC if previously enabled.
-2. **DNS → Records → Add record**. Create two **A** records named `x` and `ws`, both pointing at the **origin public IP**. Select **Proxied** (orange cloud), TTL Auto, and save each. Leave existing website and mail records alone. The phone uses the direct IP for REALITY.
-3. **SSL/TLS → Edge Certificates**. Wait for an active certificate covering both names. This is the certificate your phone sees.
-4. **SSL/TLS → Origin Server → Create Certificate**. Choose Cloudflare-generated key and CSR, RSA and PEM. Cover both exact hostnames. Copy the certificate and private key separately before leaving the page. This pair belongs on the VPS only.
-5. On the VPS create the files below. Paste each complete PEM block including BEGIN and END lines. Save each as in step 4.
+### Cloudflare dashboard · Connect your domain
+
+If the domain already shows **Active**, skip directly to the DNS records.
+
+1. Choose **Add or onboard a domain**. Enter the root name, such as `example.com`.
+2. Compare the scanned records with the old provider's DNS. Check your website and email records, especially MX and TXT. Follow the [DNSSEC migration instructions](https://developers.cloudflare.com/fundamentals/manage-domains/add-site/) before changing nameservers.
+3. Sign in where you bought the domain. Replace its nameservers with the two assigned by Cloudflare. Wait for **Active** and restore DNSSEC if previously enabled.
+
+### Cloudflare dashboard · DNS → Records → Add record
+
+An **A record** connects a name to an IPv4 address. The **orange cloud** means the phone reaches Cloudflare first. Enter these rows separately and save each.
+
+| Type | Name | IPv4 address | Proxy status | TTL |
+|---|---|---|---|---|
+| A | x | Your origin public IP | Proxied | Auto |
+| A | ws | Your origin public IP | Proxied | Auto |
+
+For one IP both rows use your direct IP. With two IPs both use the second IP. Leave unrelated records alone.
+
+### Cloudflare dashboard · Understand the two certificates
+
+| Connection | Certificate | Your job |
+|---|---|---|
+| Phone → Cloudflare | Edge certificate | Wait for **Active** under **SSL/TLS → Edge Certificates** |
+| Cloudflare → VPS | Origin certificate | Create it below and install it on the VPS |
+
+Go to **SSL/TLS → Origin Server → Create Certificate**. Choose Cloudflare-generated key and CSR, RSA and PEM. Include both full hostnames. Keep this page open until you have saved both blocks.
+
+### VPS · Save the two blocks separately
+
+Run each command separately. Paste the complete block including BEGIN and END lines. In nano save with **Ctrl+O**, **Enter**, **Ctrl+X**.
 
 ```bash
 sudo install -d -m 700 /etc/x-ui/origin
 sudo nano /etc/x-ui/origin/cert.pem
+```
+
+Paste **Origin Certificate** above. Then open the second file for **Private Key**.
+
+```bash
 sudo nano /etc/x-ui/origin/key.pem
-sudo chmod 600 /etc/x-ui/origin/*.pem
+```
+
+Check permissions and certificate names.
+
+```bash
+sudo chmod 600 /etc/x-ui/origin/cert.pem /etc/x-ui/origin/key.pem
 sudo openssl x509 -in /etc/x-ui/origin/cert.pem -noout -dates -ext subjectAltName
 ```
 
-6. Check both names and note the expiry date. The instructions assume the standard root-run Xray service. If running under a dedicated user, grant only that service read access. Never share the key or commit it.
-7. **SSL/TLS → Overview → Configure**. Use **Full (strict)**. This can affect all existing proxied sites. If other origins lack valid certificates, scope the mode to the two names with a [Configuration Rule](https://developers.cloudflare.com/rules/configuration-rules/settings/) instead. Under **Network** enable **WebSockets**. If you have broad cache rules, bypass caching for these names. Check that neither path receives a browser challenge.
+Check both names and note the expiry date. The instructions assume the standard root-run Xray service. If running under a dedicated user, grant only that service read access. Never share the key or commit it.
 
-## 6. Add XHTTP and WebSocket on 443
+### Cloudflare dashboard · Finish TLS
 
-Back in **3x-ui → Inbounds → Add**, do this twice. Keep **Listen IP** at `127.0.0.1`. Each column is a separate inbound.
+- **SSL/TLS → Overview → Configure**. Use **Full (strict)**. This can affect all existing proxied sites. If other origins lack valid certificates, scope the mode to the two names with a [Configuration Rule](https://developers.cloudflare.com/rules/configuration-rules/settings/) instead.
+- Under **Network** enable **WebSockets**. If you have broad cache rules, bypass caching for these names. Check that neither path receives a browser challenge.
+
+**Checkpoint:** The domain and edge certificate are active, both records are orange, and the VPS certificate covers both names. You'll test the complete path in lesson 6.
+
+## 6. Add two profiles
+
+Work down **one column at a time**. Start with XHTTP, test it, then repeat for WebSocket. Each column gets its own UUID.
+
+### 3x-ui · Inbounds → Add
 
 | Panel field | Profile 2 | Profile 3 |
 |---|---|---|
+| Listen IP | 127.0.0.1 | 127.0.0.1 |
 | Remark / port | XHTTP / `10445` | WS / `10443` |
 | Protocol / transport | VLESS / XHTTP | VLESS / WebSocket |
 | Client label / flow | phone-x / empty | phone-ws / empty |
@@ -127,16 +306,33 @@ Back in **3x-ui → Inbounds → Add**, do this twice. Keep **Listen IP** at `12
 | Mode | auto | — |
 | Security / SNI | TLS / x.example.com | TLS / ws.example.com |
 
-Under **TLS → Certificates**, choose file paths. Enter `/etc/x-ui/origin/cert.pem` for the certificate and `/etc/x-ui/origin/key.pem` for the private key on **both** inbounds. Keep HTTP/1.1 available for WebSocket. Save each and check all three listeners with `sudo ss -lntp | grep -E '10443|10444|10445'`.
+Replace the example domain. Under **TLS → Certificates** select file paths for both inbounds.
 
-**On Android**, scan each client's QR as before. Edit the imported profiles:
+| Field | File on your VPS |
+|---|---|
+| Certificate | `/etc/x-ui/origin/cert.pem` |
+| Private key | `/etc/x-ui/origin/key.pem` |
 
-- **2** — Address, SNI and HTTP Host all equal `x.example.com`. Port `443`, XHTTP mode `packet-up`, path `/xlink`.
-- **3** — Address, SNI and HTTP Host all equal `ws.example.com`. Port `443`, WebSocket path `/wslink`.
+Keep HTTP/1.1 available for WebSocket. Click **Create**.
+
+### Android · Scan the new client QR and edit
+
+| Field | Profile 2 | Profile 3 |
+|---|---|---|
+| Name | 2 XHTTP 443 | 3 WS 443 |
+| Address, SNI and HTTP Host | x.example.com | ws.example.com |
+| Port | 443 | 443 |
+| Transport | XHTTP | WebSocket |
+| Mode | packet-up | — |
+| Path | /xlink | /wslink |
+
+The **path** is the part after the hostname. It must match the inbound exactly. The server's XHTTP `auto` accepts the phone's `packet-up` mode.
 
 Use your own hostnames. For both, select TLS, leave Flow empty, VLESS encryption `none` and **Allow insecure off**. Keep the respective imported UUID. Connect each separately and verify traffic in the matching panel row. A QR code is a credential. Recheck address and port after any reimport.
 
-## 7. Add profiles 4 and 5 on 8443
+**Checkpoint:** After both work, you should have **three** inbounds. Run `sudo ss -lntp | grep -E '10443|10444|10445'` on the VPS to see their three local ports.
+
+## 7. Try 8443
 
 **Why one rule works:** the phone connects to Cloudflare on 8443. Cloudflare connects to HAProxy on 443. HAProxy still sees the same hostname and chooses the same inbound.
 
@@ -148,9 +344,19 @@ Use your own hostnames. For both, select TLS, leave Flow empty, VLESS encryption
 ```
 
 3. Under **Set origin parameters → Destination port**, choose **Rewrite to** and enter `443`. Leave Host, DNS and SNI unchanged. **Deploy**. If those names already serve other applications on other ports, use dedicated names first.
-4. On Android duplicate **2** to make **4**, and **3** to make **5**. If there is no duplicate button, scan each QR again and repeat the client edits. Change only the profile label and connection port to **8443**. Keep the Host and SNI as bare names. No extra inbound, UUID or VPS firewall opening is needed.
 
-## 8. Know where to look when something fails
+### Android · Duplicate the two working profiles
+
+| Copy | New label | Change this one connection setting |
+|---|---|---|
+| 2 XHTTP 443 | 4 XHTTP 8443 | Port → 8443 |
+| 3 WS 443 | 5 WS 8443 | Port → 8443 |
+
+If there's no duplicate button, scan the two QRs again and repeat lesson 6 using port 8443. Keep Host and SNI as bare names. No extra UUID, inbound or firewall opening is needed.
+
+**Checkpoint:** Select profile 4, load a page and watch the **same counter as 2**. Repeat with 5 and 3. If 2 works and 4 fails, check the port rule before changing Xray.
+
+## Troubleshooting
 
 | Symptom | First check |
 |---|---|
