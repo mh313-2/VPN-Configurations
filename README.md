@@ -1,102 +1,83 @@
-# Xray / 3x-ui dual-ingress configuration
+# Three VLESS profiles on one public TCP port
 
-This repository documents a **single-server, single-public-IP** deployment with two distinct Xray transports sharing public TCP 443:
+One VPS, one public IPv4 address and **TCP 443** serve three independent client profiles. HAProxy reads the TLS ClientHello server name (SNI) and passes the connection to Xray without terminating TLS.
 
-- **Direct:** VLESS + REALITY + Vision.
-- **Cloudflare-proxied:** VLESS + WebSocket + TLS, with the hostname orange-cloud proxied in Cloudflare.
+| Profile | Client address on port 443 | SNI | Xray listener |
+|---|---|---|---|
+| Direct · REALITY + Vision | VPS IP or DNS-only hostname | `REALITY_SERVER_NAME` | `127.0.0.1:10444` |
+| Cloudflare · XHTTP + TLS | `CF_XHTTP_HOST` | `CF_XHTTP_HOST` | `127.0.0.1:10445` |
+| Cloudflare · WebSocket + TLS | `CF_WS_HOST` | `CF_WS_HOST` | `127.0.0.1:10443` |
 
-A TCP SNI router (HAProxy in TCP mode) dispatches the TLS ClientHello to separate loopback-only Xray inbounds. HAProxy does not terminate TLS.
+Use XHTTP as the first Cloudflare option and WebSocket for compatibility. These are separate profiles with manual switching. All depend on the same VPS and HAProxy. Test each on your actual networks.
 
-## Important correction
+## 1. Prepare DNS and TLS
 
-Two Xray inbounds cannot both bind independently to the same `IP:443`. The shared-port design works because **HAProxy alone owns public TCP 443**, then forwards each connection to a different local Xray port based on SNI.
+- Create two distinct **Proxied** Cloudflare A records pointing to the VPS, for example `x.example.com` and `ws.example.com`. Keep the existing WebSocket hostname when upgrading. Preserve the original Host and origin SNI for each. HAProxy cannot see encrypted URL paths.
+- Use **Full (strict)** with valid origin certificates covering the two names. Configure certificate renewal and reload Xray after renewal. DNS-01 avoids needing port 80. Enable WebSockets and bypass caching for both transport paths, including XHTTP subpaths. Ensure the paths do not receive browser challenges.
+- For REALITY, the client **address** reaches the VPS directly. The **serverName** matches a configured REALITY server name covered by the destination certificate. It does not need to resolve to the VPS. Keep it distinct from both Cloudflare names.
 
-This is a TCP/TLS SNI-routing design. It is not a generic way to multiplex arbitrary UDP or non-TLS protocols.
+## 2. Configure Xray in 3x-ui
 
-## Port plan
+Back up the panel database and HAProxy config. Keep SSH available and restrict panel access to trusted management addresses. Check current listeners with `sudo ss -lntp`. Only HAProxy should own public TCP 443. Keep all three Xray listeners on loopback as shown above.
 
-| Public port | Purpose |
-|---|---|
-| TCP 22 | SSH |
-| TCP 80 | HTTP redirect / optional ACME HTTP-01 |
-| TCP 443 | HAProxy SNI router: direct REALITY + Cloudflare WS/TLS |
-| Existing panel ports | Keep 3x-ui management; firewall-restrict them |
+Use VLESS with a different UUID per profile and client encryption `none`. Keep credentials, private keys and subscription links out of Git.
 
-Suggested local-only Xray ports:
+| Setting | Direct | XHTTP | WebSocket |
+|---|---|---|---|
+| Network | TCP (raw) | xhttp | ws |
+| Security | reality | tls | tls |
+| Flow | `xtls-rprx-vision` | Empty | Empty |
+| HTTP Host | — | `CF_XHTTP_HOST` | `CF_WS_HOST` |
+| Path | — | Choose a base path | Keep or choose a WS path |
+| Mode | — | Server `auto`, client `packet-up` | — |
 
-| Loopback port | Xray inbound |
-|---|---|
-| 127.0.0.1:10443 | VLESS + WebSocket + TLS (Cloudflare origin) |
-| 127.0.0.1:10444 | VLESS + REALITY + Vision (direct) |
+Configure the REALITY destination, allowed server names, private key and short IDs on the server. Use the corresponding public key, short ID and allowed SNI on the client. For both Cloudflare inbounds install the matching certificate and key, match paths on client and server, and keep client certificate verification enabled. Use an XHTTP-capable Xray client and panel. Allow HTTP/1.1 at the origin even if the client uses HTTP/2 to Cloudflare.
 
-Do not expose 10443 or 10444 publicly.
+**Check exported profiles.** Replace any loopback address and internal port with the client address from the first table and port **443**. Verify the SNI, Host, path and flow after subscription updates.
 
-## Hostnames
+## 3. Configure HAProxy
 
-Replace these placeholders before deployment:
+Start from [deploy/haproxy.cfg.example](deploy/haproxy.cfg.example). Replace all three placeholders with bare hostnames. For multiple REALITY names, list them space-separated on the `reality_name` ACL. The example assumes a packaged HAProxy service with a haproxy user and group, and direct visibility of incoming source addresses.
 
-- `CF_WS_HOST`: a hostname in your Cloudflare zone, with proxy status **Proxied** (orange cloud).
-- `REALITY_SERVER_NAME`: one of the server names configured in the REALITY inbound and client profile. It is not the Cloudflare hostname.
+Only Cloudflare source ranges may reach the two CDN backends. Leave TCP 443 open for direct REALITY clients. Unknown or absent SNI is rejected. Cloudflare IP filtering does not authenticate a specific zone or conceal the VPS IP from direct clients.
 
-Cloudflare's orange-cloud proxy supports HTTP(S) and WebSockets, not arbitrary TCP/UDP proxying. The Cloudflare path here is specifically WebSocket over HTTPS. Use an appropriate Cloudflare SSL/TLS mode (normally Full (strict)) and a valid origin certificate on the Xray WS/TLS inbound.
+Install the [published Cloudflare ranges](https://www.cloudflare.com/ips/) before loading the configuration. Run this from a shell with curl and Python 3, and repeat when the ranges change.
 
-## HAProxy
+```bash
+(
+  set -eu
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  for v in 4 6; do
+    curl -fsS "https://www.cloudflare.com/ips-v$v" -o "$tmp/$v"
+  done
+  python3 - "$tmp" > "$tmp/cloudflare.lst" <<'PY'
+import ipaddress, pathlib, sys
+for version in (4, 6):
+    lines = (pathlib.Path(sys.argv[1]) / str(version)).read_text().split()
+    if not lines:
+        raise SystemExit("Empty Cloudflare IP list")
+    for line in lines:
+        net = ipaddress.ip_network(line)
+        if net.version != version or not net.is_global or net.prefixlen == 0:
+            raise SystemExit("Unexpected network " + line)
+        print(net)
+PY
+  sudo install -m 0644 "$tmp/cloudflare.lst" /etc/haproxy/cloudflare.lst
+)
+```
 
-See [deploy/haproxy.cfg.example](deploy/haproxy.cfg.example). HAProxy reads the ClientHello SNI and forwards:
+Merge the example into `/etc/haproxy/haproxy.cfg`, preserving unrelated services. Validate before reloading. Use start instead of reload for a stopped service.
 
-- `CF_WS_HOST` → `127.0.0.1:10443`
-- all other SNI values → `127.0.0.1:10444` (REALITY)
+```bash
+sudo haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy
+```
 
-The default route is intentionally the direct REALITY inbound. If you prefer fail-closed behavior, replace the default backend with a reject backend and explicitly match each allowed REALITY server name.
+## 4. Verify and roll back
 
-## Configure 3x-ui / Xray
+1. Confirm the listener addresses with `sudo ss -lntp`. Keep ports 10443–10445 inaccessible externally.
+2. Connect each profile separately and transfer data in both directions. Check HAProxy logs for `xray_reality_direct`, `xray_cloudflare_xhttp` and `xray_cloudflare_ws` respectively. TCP health checks alone only confirm a listening socket.
+3. From outside Cloudflare, run `openssl s_client -connect VPS_IP:443 -servername CF_XHTTP_HOST` with real values. Expect no certificate. Repeat for the WS name and an unknown name. Through proxied DNS both CDN profiles should work.
+4. If either existing profile breaks, restore the previous HAProxy configuration and any changed Xray settings, validate and reload. The original REALITY and WebSocket loopback ports are unchanged.
 
-Create two separate inbounds in 3x-ui:
-
-### 1. Cloudflare inbound
-
-- Protocol: VLESS
-- Listen address: `127.0.0.1`
-- Port: `10443`
-- Network: WebSocket
-- Security: TLS
-- WS path: choose a private, non-default path and use the same path in the client
-- TLS certificate: valid certificate for `CF_WS_HOST`
-- Client: unique UUID; encryption `none`
-
-### 2. Direct inbound
-
-- Protocol: VLESS
-- Listen address: `127.0.0.1`
-- Port: `10444`
-- Network: TCP (raw TCP)
-- Security: REALITY
-- Flow: `xtls-rprx-vision`
-- Configure REALITY destination, serverNames, private key and short IDs in 3x-ui
-- Client: unique UUID; matching flow and REALITY public key/short ID
-
-Keep the actual UUIDs, private key, short IDs, certificate paths, and domain names out of public commits. Store secrets only on the server and in clients' private subscription data.
-
-## Cloudflare DNS and firewall
-
-- Set `CF_WS_HOST` to **Proxied** in Cloudflare DNS.
-- Do not proxy the REALITY server name; it must resolve directly to the origin IP for direct clients if you use a hostname there.
-- Do not firewall-restrict public TCP 443 to Cloudflare IP ranges: that would also block direct REALITY clients.
-- Restrict the 3x-ui panel ports to your own management IP or a private access path.
-- Prefer DNS-01 certificate issuance if you want to avoid exposing additional HTTP challenge dependencies.
-
-## Validation checklist
-
-1. Confirm HAProxy is the only process listening on public TCP 443.
-2. Confirm both Xray inbounds listen only on loopback.
-3. Test the Cloudflare WS/TLS profile through the proxied hostname.
-4. Test the REALITY profile directly using its configured server name.
-5. Verify the panel is not publicly reachable.
-6. Check logs for SNI routing and Xray inbound errors.
-7. Test from the actual Iranian mobile and fixed-line operators you intend to support; Cloudflare reachability and direct reachability vary by ISP and can change.
-
-## Scope and limitations
-
-This is a deployment template, not a guarantee of reachability in Iran. Cloudflare proxying does not make a connection universally available, and direct REALITY can also be disrupted by network policy. Keep both profiles independent so either can be disabled or changed without altering the other.
-
-Before applying on a live server, back up the 3x-ui database/configuration and verify which process currently owns ports 80, 443, and the panel ports.
+References · [Xray XHTTP modes](https://github.com/XTLS/Xray-core/discussions/4113) · [REALITY](https://github.com/XTLS/REALITY) · [Cloudflare WebSockets](https://developers.cloudflare.com/network/websockets/) · [Full (strict)](https://developers.cloudflare.com/ssl/origin-configuration/ssl-modes/full-strict/)

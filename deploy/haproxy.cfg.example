@@ -1,12 +1,11 @@
-# HAProxy TCP SNI router — example
-# Replace CF_WS_HOST with your actual Cloudflare-proxied hostname.
-# HAProxy owns public TCP/443; Xray inbounds must bind to loopback only.
-
+# Replace all three SNI placeholders. Install the Cloudflare ranges first.
+# Only HAProxy listens on public TCP 443. TLS terminates downstream.
 global
     log /dev/log local0
     log /dev/log local1 notice
     daemon
-    maxconn 20000
+    user haproxy
+    group haproxy
 
 defaults
     log global
@@ -18,21 +17,24 @@ defaults
 
 frontend xray_tls_ingress
     bind :443
-    mode tcp
-
-    # Inspect the TLS ClientHello to read SNI without terminating TLS.
     tcp-request inspect-delay 5s
     tcp-request content accept if { req.ssl_hello_type 1 }
 
-    acl is_cloudflare_ws req.ssl_sni -i CF_WS_HOST
+    acl from_cf src -f /etc/haproxy/cloudflare.lst
+    acl xhttp_name req.ssl_sni -i CF_XHTTP_HOST
+    acl ws_name req.ssl_sni -i CF_WS_HOST
+    acl reality_name req.ssl_sni -i REALITY_SERVER_NAME
 
-    use_backend xray_cloudflare_ws if is_cloudflare_ws
-    default_backend xray_reality_direct
+    # No default backend. Unknown names and direct CDN requests are closed.
+    use_backend xray_cloudflare_xhttp if xhttp_name from_cf
+    use_backend xray_cloudflare_ws if ws_name from_cf
+    use_backend xray_reality_direct if reality_name !xhttp_name !ws_name
+
+backend xray_cloudflare_xhttp
+    server xray_xhttp 127.0.0.1:10445 check
 
 backend xray_cloudflare_ws
-    mode tcp
     server xray_ws 127.0.0.1:10443 check
 
 backend xray_reality_direct
-    mode tcp
     server xray_reality 127.0.0.1:10444 check
